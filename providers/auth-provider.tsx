@@ -10,8 +10,7 @@ import {
 } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { apiClient, tokens, ApiError, esTransitorio } from "@/lib/api-client";
-import { STORAGE_PREFIX as RECENT_PREFIX } from "@/lib/recent-storage";
+import { apiClient, tokens, ApiError, esTransitorio, USUARIO_KEY, borrarDatosDelUsuario } from "@/lib/api-client";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -75,8 +74,6 @@ function toAuthUser(me: MeResponse, rol = "ROLE_CAMPO"): AuthUser {
   };
 }
 
-// Último perfil conocido, para abrir la app sin cobertura sin cerrar la sesión.
-const USUARIO_KEY = "tecozam-fleet:usuario";
 
 function leerUsuarioGuardado(): AuthUser | null {
   try {
@@ -216,23 +213,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     tokens.clear();
     aplicarUsuario(null);
     queryClient.clear();
-    if (typeof window !== "undefined") {
-      try {
-        // Borrar todas las preferencias por-usuario que cachemos en localStorage
-        Object.keys(window.localStorage).forEach((key) => {
-          if (
-            key.startsWith(RECENT_PREFIX) ||
-            key.startsWith("recent-") ||
-            key.startsWith("pin-") ||
-            key.startsWith("last-")
-          ) {
-            window.localStorage.removeItem(key);
-          }
-        });
-      } catch {
-        // ignore
-      }
-    }
+    borrarDatosDelUsuario();
     router.replace("/login");
   }, [router, queryClient, aplicarUsuario]);
 

@@ -2,6 +2,7 @@
 // Thin fetch wrapper with auto-auth, token refresh and typed errors.
 
 import { toast } from "sonner";
+import { STORAGE_PREFIX as RECENT_PREFIX } from "@/lib/recent-storage";
 
 const BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "https://bills-api.z-innova.com";
@@ -126,8 +127,35 @@ function isOnLoginPath(): boolean {
   return typeof window !== "undefined" && window.location.pathname.startsWith("/login");
 }
 
+// Último perfil conocido, para abrir la app sin cobertura sin cerrar la sesión.
+export const USUARIO_KEY = "tecozam-fleet:usuario";
+
+/**
+ * Datos del operario en este móvil: se borran al cerrar sesión y al caducar,
+ * para que en un móvil compartido el siguiente no herede su perfil ni sus recientes.
+ */
+export function borrarDatosDelUsuario() {
+  if (typeof window === "undefined") return;
+  try {
+    Object.keys(window.localStorage).forEach((key) => {
+      if (
+        key === USUARIO_KEY ||
+        key.startsWith(RECENT_PREFIX) ||
+        key.startsWith("recent-") ||
+        key.startsWith("pin-") ||
+        key.startsWith("last-")
+      ) {
+        window.localStorage.removeItem(key);
+      }
+    });
+  } catch {
+    // ignore
+  }
+}
+
 function redirectToLogin(): never {
   tokens.clear();
+  borrarDatosDelUsuario();
   if (typeof window !== "undefined") {
     if (!sessionExpiredNotified && !isOnLoginPath()) {
       sessionExpiredNotified = true;
