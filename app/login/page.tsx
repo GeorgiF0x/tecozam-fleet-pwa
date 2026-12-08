@@ -21,7 +21,7 @@ export default function LoginPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!username.trim() || !password.trim()) {
-      setError("Por favor ingresa tu usuario y contraseña");
+      setError("Introduce tu usuario y tu contraseña");
       return;
     }
     setError(null);

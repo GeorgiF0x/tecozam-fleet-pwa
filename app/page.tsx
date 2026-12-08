@@ -173,7 +173,11 @@ export default function HomePage() {
   }).length;
 
   const topAlertas = alertas.slice(0, 3);
-  const lastTickets = tickets.slice(0, 3);
+  // El backend los devuelve sin orden: los últimos son los de fecha más reciente, como en el Historial
+  const lastTickets = tickets
+    .slice()
+    .sort((a, b) => new Date(b.fechaHora ?? b.fecha ?? 0).getTime() - new Date(a.fechaHora ?? a.fecha ?? 0).getTime())
+    .slice(0, 3);
 
   const isLoading = alertasLoading || ticketsLoading;
 
