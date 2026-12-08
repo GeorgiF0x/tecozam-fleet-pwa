@@ -10,7 +10,8 @@ import {
 } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { apiClient, tokens, ApiError } from "@/lib/api-client";
+import { apiClient, tokens, ApiError, esTransitorio } from "@/lib/api-client";
+import { STORAGE_PREFIX as RECENT_PREFIX } from "@/lib/recent-storage";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -28,6 +29,7 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   login: (username: string, password: string) => Promise<void>;
   logout: () => void;
+  recargarPerfil: () => Promise<void>;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -53,18 +55,36 @@ interface LoginResponse {
   expiresIn?: number;
 }
 
+// UsuarioCampoDTO del backend: nombre y apellidos sueltos y sin rol.
 interface MeResponse {
   username: string;
-  rol: string;
-  trabajadorId?: number;
-  trabajador?: {
-    id?: number;
-    nombre?: string;
-    apellidos?: string;
-    nombreCompleto?: string;
-  };
-  nombre?: string;
+  nombre?: string | null;
+  apellidos?: string | null;
+  trabajadorId?: number | null;
   puedeEditarTickets?: boolean;
+}
+
+// /auth/campo solo emite ROLE_CAMPO (AuthCampoService), por eso /me no trae el rol.
+function toAuthUser(me: MeResponse, rol = "ROLE_CAMPO"): AuthUser {
+  return {
+    username: me.username,
+    rol,
+    trabajadorId: me.trabajadorId ?? undefined,
+    trabajadorNombre: [me.nombre, me.apellidos].filter(Boolean).join(" ") || undefined,
+    puedeEditarTickets: me.puedeEditarTickets ?? false,
+  };
+}
+
+// Último perfil conocido, para abrir la app sin cobertura sin cerrar la sesión.
+const USUARIO_KEY = "tecozam-fleet:usuario";
+
+function leerUsuarioGuardado(): AuthUser | null {
+  try {
+    const raw = localStorage.getItem(USUARIO_KEY);
+    return raw ? (JSON.parse(raw) as AuthUser) : null;
+  } catch {
+    return null;
+  }
 }
 
 // ─── Context ──────────────────────────────────────────────────────────────────
@@ -81,43 +101,72 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  const aplicarUsuario = useCallback((u: AuthUser | null) => {
+    setUser(u);
+    try {
+      if (u) localStorage.setItem(USUARIO_KEY, JSON.stringify(u));
+      else localStorage.removeItem(USUARIO_KEY);
+    } catch {
+      // localStorage no disponible: solo se pierde el arranque sin cobertura
+    }
+  }, []);
+
+  const recargarPerfil = useCallback(
+    async (rol?: string) => {
+      // Se auto-renueva el token vía api-client si hace falta.
+      const me = await apiClient.get<MeResponse>("/auth/campo/me");
+      // Un logout durante la petición no debe resucitar la sesión.
+      if (tokens.refresh) aplicarUsuario(toAuthUser(me, rol));
+    },
+    [aplicarUsuario],
+  );
+
   // ── Session restore on mount ──────────────────────────────────────────────
 
   const restoreSession = useCallback(async () => {
     setIsLoading(true);
     try {
-      const refreshToken = tokens.refresh;
-      if (!refreshToken) {
+      if (!tokens.refresh) {
         setUser(null);
         return;
       }
-
-      // Try to get user info (will auto-refresh via api-client if needed)
-      const me = await apiClient.get<MeResponse>("/auth/campo/me");
-
-      const trabajadorNombre =
-        me.trabajador?.nombreCompleto ??
-        ([me.trabajador?.nombre, me.trabajador?.apellidos].filter(Boolean).join(" ") || me.nombre);
-
-      setUser({
-        username: me.username,
-        rol: me.rol,
-        trabajadorId: me.trabajadorId ?? me.trabajador?.id,
-        trabajadorNombre,
-        puedeEditarTickets: me.puedeEditarTickets ?? false,
-      });
-    } catch {
-      tokens.clear();
-      setUser(null);
+      await recargarPerfil();
+    } catch (err) {
+      // Sin red o con el servidor caído se conserva la sesión con el último
+      // perfil conocido. Si el servidor rechazó el refresh, api-client ya ha
+      // borrado los tokens y redirigido a /login.
+      if (err instanceof ApiError && esTransitorio(err.status)) {
+        setUser(leerUsuarioGuardado());
+      } else {
+        tokens.clear();
+        aplicarUsuario(null);
+      }
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [recargarPerfil, aplicarUsuario]);
 
   useEffect(() => {
     restoreSession();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // El backend comprueba puedeEditarTickets en cada petición: al volver a la
+  // app o recuperar la conexión se refresca el perfil para no mostrar
+  // botones que darían 403 (ni ocultar un permiso recién concedido).
+  const haySesion = user !== null;
+  useEffect(() => {
+    if (!haySesion) return;
+    function refrescar() {
+      if (document.visibilityState === "visible") recargarPerfil().catch(() => {});
+    }
+    document.addEventListener("visibilitychange", refrescar);
+    window.addEventListener("online", refrescar);
+    return () => {
+      document.removeEventListener("visibilitychange", refrescar);
+      window.removeEventListener("online", refrescar);
+    };
+  }, [haySesion, recargarPerfil]);
 
   // ── Route guard ───────────────────────────────────────────────────────────
 
@@ -147,29 +196,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       tokens.set(data.accessToken, data.refreshToken);
 
-      // Fetch full user profile
-      let me: MeResponse;
       try {
-        me = await apiClient.get<MeResponse>("/auth/campo/me");
+        await recargarPerfil(data.rol);
       } catch {
-        me = { username: data.username, rol: data.rol };
+        aplicarUsuario(toAuthUser({ username: data.username }, data.rol));
       }
-
-      const trabajadorNombre =
-        me.trabajador?.nombreCompleto ??
-        ([me.trabajador?.nombre, me.trabajador?.apellidos].filter(Boolean).join(" ") || me.nombre);
-
-      setUser({
-        username: me.username,
-        rol: me.rol,
-        trabajadorId: me.trabajadorId ?? me.trabajador?.id,
-        trabajadorNombre,
-        puedeEditarTickets: me.puedeEditarTickets ?? false,
-      });
 
       router.replace("/");
     },
-    [router],
+    [router, recargarPerfil, aplicarUsuario],
   );
 
   // ── Logout ────────────────────────────────────────────────────────────────
@@ -179,13 +214,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // que los tickets queden asociados al usuario incorrecto).
   const logout = useCallback(() => {
     tokens.clear();
-    setUser(null);
+    aplicarUsuario(null);
     queryClient.clear();
     if (typeof window !== "undefined") {
       try {
         // Borrar todas las preferencias por-usuario que cachemos en localStorage
         Object.keys(window.localStorage).forEach((key) => {
           if (
+            key.startsWith(RECENT_PREFIX) ||
             key.startsWith("recent-") ||
             key.startsWith("pin-") ||
             key.startsWith("last-")
@@ -198,7 +234,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
     router.replace("/login");
-  }, [router, queryClient]);
+  }, [router, queryClient, aplicarUsuario]);
 
   // ── Value ─────────────────────────────────────────────────────────────────
 
@@ -210,6 +246,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isAuthenticated: !!user,
         login,
         logout,
+        recargarPerfil,
       }}
     >
       {children}

@@ -1,7 +1,7 @@
 // ─── Recent Storage ────────────────────────────────────────────────────────────
 // Lightweight localStorage helper to remember last-used IDs per category key.
 
-const STORAGE_PREFIX = "tecozam-fleet:recent:";
+export const STORAGE_PREFIX = "tecozam-fleet:recent:";
 const MAX_RECENTS = 5;
 
 export function getRecents(key: string): number[] {

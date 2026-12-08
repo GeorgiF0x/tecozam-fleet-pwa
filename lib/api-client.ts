@@ -36,20 +36,42 @@ function friendlyMessage(status: number, backendMessage: string): string {
     /^error\s+interno/i.test(msg) ||
     /^internal\s+server\s+error/i.test(msg);
 
+  // El 0 lo pone fetchWithAuth con el texto del navegador («Failed to fetch»,
+  // «signal timed out»), que no es apto para el operario.
+  if (status === 0) return "Sin conexión. Comprueba tu internet e inténtalo de nuevo.";
   if (!looksTechnical) return msg;
 
-  if (status === 0) return "Sin conexion. Comprueba tu internet e intentalo de nuevo.";
-  if (status === 400) return "Hay un dato incorrecto. Revisa el formulario e intentalo otra vez.";
-  if (status === 401) return "Tu sesion ha caducado. Vuelve a iniciar sesion.";
+  if (status === 400) return "Hay un dato incorrecto. Revisa el formulario e inténtalo otra vez.";
+  if (status === 401) return "Tu sesión ha caducado. Vuelve a iniciar sesión.";
   if (status === 403) return "No tienes permisos para hacer esto.";
   if (status === 404) return "No encontramos lo que buscabas.";
   if (status === 409) return "Ya existe un registro con esos datos.";
   if (status === 413) return "El archivo es demasiado grande.";
-  if (status === 422) return "Algunos datos no son validos. Revisalos.";
+  if (status === 422) return "Algunos datos no son válidos. Revísalos.";
   if (status === 429) return "Estamos recibiendo demasiadas peticiones. Espera unos segundos.";
-  if (status >= 500) return "Algo ha fallado en el servidor. Intentalo de nuevo en unos segundos.";
+  if (status >= 500) return "Algo ha fallado en el servidor. Inténtalo de nuevo en unos segundos.";
 
   return "Ha ocurrido un error inesperado. Si persiste, avisa al administrador.";
+}
+
+// Red caída, timeout, 408, 429 o 5xx: se puede reintentar más tarde sin tocar la sesión.
+export function esTransitorio(status: number): boolean {
+  return status === 0 || status === 408 || status === 429 || status >= 500;
+}
+
+// ── Timeouts ──────────────────────────────────────────────────────────────────
+
+const TIMEOUT_MS = 30_000;
+// Las subidas de fotos esperan además a la IA del backend (hasta 90 s).
+const TIMEOUT_SUBIDA_MS = 180_000;
+
+function conTimeout(ms: number): AbortSignal | undefined {
+  // shortcut: sin AbortSignal.timeout (Safari < 16) la petición no tiene límite.
+  return typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(ms) : undefined;
+}
+
+function errorDeRed(err: unknown): ApiError {
+  return new ApiError(0, err instanceof Error ? err.message : "Network error");
 }
 
 // ── Token helpers (localStorage — SSR safe, persiste al cerrar la PWA) ───────
@@ -109,8 +131,8 @@ function redirectToLogin(): never {
   if (typeof window !== "undefined") {
     if (!sessionExpiredNotified && !isOnLoginPath()) {
       sessionExpiredNotified = true;
-      toast.error("Tu sesion ha expirado", {
-        description: "Vuelve a iniciar sesion para continuar.",
+      toast.error("Tu sesión ha expirado", {
+        description: "Vuelve a iniciar sesión para continuar.",
         duration: 6000,
       });
     }
@@ -129,7 +151,7 @@ function notifyForbidden(message: string) {
   // realmente no tiene permiso para esta accion — no es un problema de token.
   // En una PWA donde el operario solo ve cosas que le tocan esto deberia ser
   // raro, pero por si acaso mostramos algo no-tecnico.
-  toast.error("Esta accion no esta disponible", {
+  toast.error("Esta acción no está disponible", {
     description:
       message && message.length < 160 && !/forbidden|access denied/i.test(message)
         ? message
@@ -142,30 +164,53 @@ function notifyForbidden(message: string) {
 
 let refreshPromise: Promise<string> | null = null;
 
-async function refreshAccessToken(): Promise<string> {
-  if (refreshPromise) return refreshPromise;
+// El backend guarda un único refresh token por usuario y lo rota en cada uso:
+// si dos pestañas (o la PWA y el navegador) renuevan a la vez, la segunda
+// recibe «no reconocido». El bloqueo las pone en fila y la segunda reutiliza
+// el token que ha dejado la primera en localStorage.
+function refreshAccessToken(accessRechazado: string | null): Promise<string> {
+  refreshPromise ??= enExclusiva(() => renovarTokens(accessRechazado)).finally(() => {
+    refreshPromise = null;
+  });
+  return refreshPromise;
+}
+
+async function enExclusiva(fn: () => Promise<string>): Promise<string> {
+  if (typeof navigator === "undefined" || !navigator.locks) return fn();
+  return await navigator.locks.request("tecozam-fleet-refresh", fn);
+}
+
+async function renovarTokens(accessRechazado: string | null): Promise<string> {
+  const actual = tokens.access;
+  if (actual && actual !== accessRechazado) return actual;
 
   const refreshToken = tokens.refresh;
   if (!refreshToken) return redirectToLogin();
 
-  refreshPromise = fetch(`${BASE_URL}/api/auth/campo/refresh`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refreshToken }),
-  })
-    .then(async (res) => {
-      if (!res.ok) return redirectToLogin();
-      const data = await res.json();
-      const newAccess: string = data.accessToken;
-      const newRefresh: string = data.refreshToken ?? refreshToken;
-      tokens.set(newAccess, newRefresh);
-      return newAccess;
-    })
-    .finally(() => {
-      refreshPromise = null;
+  let res: Response;
+  try {
+    res = await fetch(`${BASE_URL}/api/auth/campo/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken }),
+      signal: conTimeout(TIMEOUT_MS),
     });
+  } catch (err) {
+    throw errorDeRed(err);
+  }
 
-  return refreshPromise;
+  // Solo un rechazo del servidor cierra la sesión (un refresh caducado o no
+  // reconocido llega como 400). Sin red o con el servidor caído se conservan
+  // los tokens y las fotos en memoria: la siguiente petición lo reintenta.
+  if (!res.ok) {
+    if (esTransitorio(res.status)) throw new ApiError(res.status, `HTTP ${res.status}`);
+    return redirectToLogin();
+  }
+  // Un portal cautivo puede responder 200 con HTML: tampoco es un rechazo.
+  const data = await res.json().catch(() => null);
+  if (!data?.accessToken) throw new ApiError(0, "Respuesta de refresh no válida");
+  tokens.set(data.accessToken, data.refreshToken ?? refreshToken);
+  return data.accessToken;
 }
 
 // ── Core fetch ────────────────────────────────────────────────────────────────
@@ -188,9 +233,13 @@ async function fetchWithAuth(
   // toast mostraria texto tecnico.
   let res: Response;
   try {
-    res = await fetch(url, { ...init, headers });
+    res = await fetch(url, {
+      ...init,
+      headers,
+      signal: init.signal ?? conTimeout(init.body instanceof FormData ? TIMEOUT_SUBIDA_MS : TIMEOUT_MS),
+    });
   } catch (networkErr) {
-    throw new ApiError(0, networkErr instanceof Error ? networkErr.message : "Network error");
+    throw errorDeRed(networkErr);
   }
 
   // 401 Y 403 disparan refresh. Spring Security devuelve 403 (no 401) cuando
@@ -202,13 +251,9 @@ async function fetchWithAuth(
   // Si tras el refresh el backend SIGUE devolviendo 403 (retry=false), ahi
   // si es un 403 legitimo de permisos y lo tratamos como tal.
   if ((res.status === 401 || res.status === 403) && retry) {
-    try {
-      const newToken = await refreshAccessToken();
-      headers.set("Authorization", `Bearer ${newToken}`);
-      return fetchWithAuth(path, { ...init, headers }, false);
-    } catch {
-      return redirectToLogin();
-    }
+    const newToken = await refreshAccessToken(accessToken);
+    headers.set("Authorization", `Bearer ${newToken}`);
+    return fetchWithAuth(path, { ...init, headers }, false);
   }
 
   return res;
