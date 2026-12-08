@@ -12,69 +12,30 @@ import {
 } from "lucide-react";
 import { MobileShell } from "@/components/layout/mobile-shell";
 import { apiClient } from "@/lib/api-client";
-import { cn } from "@/lib/utils";
+import { cn, formatRelativeDate, tipoAlerta } from "@/lib/utils";
 import { toast } from "sonner";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
+// AlertaDTO del backend.
 interface Alerta {
   id: number;
-  tipo?: string;
+  tipoAlerta?: string;
   mensaje?: string;
-  descripcion?: string;
-  urgente?: boolean;
-  prioridad?: "ALTA" | "MEDIA" | "BAJA";
-  createdAt?: string;
-  fecha?: string;
-  fechaCreacion?: string;
+  fechaAlerta?: string;
+  creadoEn?: string;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function alertaIcon(alerta: Alerta): React.ComponentType<{ className?: string }> {
-  const tipo = (alerta.tipo ?? "").toLowerCase();
-  if (alerta.urgente || alerta.prioridad === "ALTA" || tipo.includes("urgent")) return AlertTriangle;
-  if (tipo.includes("info") || tipo.includes("aviso")) return Info;
-  return AlertCircle;
-}
-
-// alertaClass kept for reference but we use inline logic in render
-function _alertaClass(alerta: Alerta): string {
-  if (alerta.urgente || alerta.prioridad === "ALTA") return "destructive";
-  if (alerta.prioridad === "MEDIA") return "medium";
-  return "normal";
-}
-
-function badgeClass(alerta: Alerta): string {
-  if (alerta.urgente || alerta.prioridad === "ALTA") return "bg-destructive/15 text-destructive border-destructive/30";
-  if (alerta.prioridad === "MEDIA") return "bg-warning/15 text-warning border-warning/30";
+function badgeClass(nivel: number): string {
+  if (nivel === 0) return "bg-destructive/15 text-destructive border-destructive/30";
+  if (nivel === 1) return "bg-warning/15 text-warning border-warning/30";
   return "bg-muted text-muted-foreground border-border";
 }
 
-function badgeLabel(alerta: Alerta): string {
-  if (alerta.urgente || alerta.prioridad === "ALTA") return "Urgente";
-  if (alerta.prioridad === "MEDIA") return "Media";
-  return "Normal";
-}
-
-function formatDate(dateStr?: string): string {
-  if (!dateStr) return "";
-  const date = new Date(dateStr);
-  const diff = Date.now() - date.getTime();
-  const days = Math.floor(diff / 86_400_000);
-  if (days === 0) return "Hoy";
-  if (days === 1) return "Ayer";
-  if (days < 7) return `Hace ${days} días`;
-  return date.toLocaleDateString("es-ES", { day: "numeric", month: "short" });
-}
-
 function sortAlertas(alertas: Alerta[]): Alerta[] {
-  const priority = (a: Alerta): number => {
-    if (a.urgente || a.prioridad === "ALTA") return 0;
-    if (a.prioridad === "MEDIA") return 1;
-    return 2;
-  };
-  return [...alertas].sort((a, b) => priority(a) - priority(b));
+  return [...alertas].sort((a, b) => tipoAlerta(a.tipoAlerta).nivel - tipoAlerta(b.tipoAlerta).nivel);
 }
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
@@ -168,12 +129,13 @@ export default function AlertasPage() {
         {!isLoading && !isError && alertas.length > 0 && (
           <div className="flex flex-col gap-2">
             {alertas.map((alerta) => {
-              const Icon = alertaIcon(alerta);
-              const fecha = alerta.createdAt ?? alerta.fecha ?? alerta.fechaCreacion;
-              const mensaje = alerta.mensaje ?? alerta.descripcion ?? "Sin descripción";
+              const tipo = tipoAlerta(alerta.tipoAlerta);
+              const fecha = alerta.creadoEn ?? alerta.fechaAlerta;
+              const mensaje = alerta.mensaje ?? "Sin descripción";
 
-              const isUrgent = alerta.urgente || alerta.prioridad === "ALTA";
-              const isMedium = !isUrgent && alerta.prioridad === "MEDIA";
+              const isUrgent = tipo.nivel === 0;
+              const isMedium = tipo.nivel === 1;
+              const Icon = isUrgent ? AlertTriangle : isMedium ? AlertCircle : Info;
 
               const pendingThis = marcarUna.isPending && marcarUna.variables === alerta.id;
 
@@ -199,7 +161,7 @@ export default function AlertasPage() {
                     <p className="text-sm font-medium text-foreground">{mensaje}</p>
                     <div className="mt-1 flex items-center justify-between gap-2">
                       {fecha ? (
-                        <p className="text-xs text-muted-foreground">{formatDate(fecha)}</p>
+                        <p className="text-xs text-muted-foreground">{formatRelativeDate(fecha)}</p>
                       ) : (
                         <span />
                       )}
@@ -216,10 +178,10 @@ export default function AlertasPage() {
                   <span
                     className={cn(
                       "shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold",
-                      badgeClass(alerta),
+                      badgeClass(tipo.nivel),
                     )}
                   >
-                    {badgeLabel(alerta)}
+                    {tipo.label}
                   </span>
                 </div>
               );

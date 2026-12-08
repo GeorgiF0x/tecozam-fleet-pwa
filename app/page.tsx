@@ -14,17 +14,23 @@ import {
 import { MobileShell } from "@/components/layout/mobile-shell";
 import { useAuth } from "@/providers/auth-provider";
 import { apiClient } from "@/lib/api-client";
-import { cn } from "@/lib/utils";
+import {
+  cn,
+  estadoTicketClass as estadoClass,
+  estadoTicketLabel as estadoLabel,
+  formatRelativeDate,
+  tipoAlerta,
+} from "@/lib/utils";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
+// AlertaDTO del backend.
 interface Alerta {
   id: number;
-  tipo: string;
+  tipoAlerta?: string;
   mensaje: string;
-  urgente?: boolean;
-  createdAt?: string;
-  fecha?: string;
+  fechaAlerta?: string;
+  creadoEn?: string;
 }
 
 interface TicketAPI {
@@ -52,34 +58,6 @@ function formatCurrency(amount: number): string {
     style: "currency",
     currency: "EUR",
   }).format(amount);
-}
-
-function formatRelativeDate(dateStr: string): string {
-  const date = new Date(dateStr);
-  const diff = Date.now() - date.getTime();
-  const days = Math.floor(diff / 86_400_000);
-  if (days === 0) return "Hoy";
-  if (days === 1) return "Ayer";
-  if (days < 7) return `Hace ${days} días`;
-  return date.toLocaleDateString("es-ES", { day: "numeric", month: "short" });
-}
-
-function estadoLabel(estado: string): string {
-  const map: Record<string, string> = {
-    pendiente: "Pendiente",
-    cotejado: "Cotejado",
-    incidencia: "Incidencia",
-  };
-  return map[estado.toLowerCase()] ?? estado;
-}
-
-function estadoClass(estado: string): string {
-  const map: Record<string, string> = {
-    pendiente: "bg-warning/15 text-warning border-warning/30",
-    cotejado: "bg-success/15 text-success border-success/30",
-    incidencia: "bg-destructive/15 text-destructive border-destructive/30",
-  };
-  return map[estado.toLowerCase()] ?? "bg-muted text-muted-foreground border-border";
 }
 
 // ─── KPI Card ─────────────────────────────────────────────────────────────────
@@ -280,13 +258,13 @@ export default function HomePage() {
                     <p className="text-sm font-medium text-foreground line-clamp-2">
                       {alerta.mensaje}
                     </p>
-                    {(alerta.createdAt ?? alerta.fecha) && (
+                    {(alerta.creadoEn ?? alerta.fechaAlerta) && (
                       <p className="mt-0.5 text-xs text-muted-foreground">
-                        {formatRelativeDate(alerta.createdAt ?? alerta.fecha!)}
+                        {formatRelativeDate(alerta.creadoEn ?? alerta.fechaAlerta!)}
                       </p>
                     )}
                   </div>
-                  {alerta.urgente && (
+                  {tipoAlerta(alerta.tipoAlerta).nivel === 0 && (
                     <span className="shrink-0 rounded-full border border-destructive/30 bg-destructive/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-destructive">
                       Urgente
                     </span>

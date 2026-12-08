@@ -57,7 +57,7 @@ export default function PerfilPage() {
           {user?.trabajadorId && (
             <DataRow label="ID operario" value={String(user.trabajadorId)} mono />
           )}
-          <DataRow label="Rol" value={user?.rol ?? "—"} />
+          <DataRow label="Rol" value={user?.rol === "ROLE_CAMPO" ? "Operario" : user?.rol ?? "—"} />
         </div>
 
         {/* ── Logout ──────────────────────────────────────────── */}

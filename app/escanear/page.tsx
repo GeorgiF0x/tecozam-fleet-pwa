@@ -6,10 +6,11 @@ import {
   useMemo,
   useRef,
   useCallback,
+  useEffectEvent,
   type ChangeEvent,
 } from "react";
 import { useRouter } from "next/navigation";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, useIsMutating } from "@tanstack/react-query";
 import {
   Camera,
   ZapOff,
@@ -40,7 +41,7 @@ import {
   getLastUsed,
   getRecentItems,
 } from "@/lib/recent-storage";
-import { cn } from "@/lib/utils";
+import { cn, fechaHoraLocal } from "@/lib/utils";
 import { buscarPorMatricula, normalizarMatricula } from "@/lib/sustitucion";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -59,13 +60,13 @@ type Categoria = "VEHICULO" | "INDUSTRIAL_MAQUINARIA";
 // campos cuando vale "PEAJE".
 type TipoGasto = "COMBUSTIBLE" | "PEAJE";
 
+// VehiculoDTO del backend (solo los campos que usa la pantalla).
 interface Vehiculo {
   id: number;
-  nombre?: string;
-  matricula?: string;
-  codigoObra?: string;
+  descripcion?: string | null;
+  matricula?: string | null;
+  codigoObra?: string | null;
   categoria: Categoria;
-  centroCosteId?: number;
 }
 
 interface CentroCoste {
@@ -218,6 +219,30 @@ function formatCurrency(value?: number): string | null {
   }).format(value);
 }
 
+// ─── Reducción de fotos de galería ───────────────────────────────────────────
+
+// Las fotos de galería (12-50 MP) se reducen antes de guardarlas: varias sin
+// reducir superan el límite de subida y la vista previa agota la memoria en
+// móviles modestos. La cámara ya captura a 1280×960.
+const LADO_MAX_PX = 2400;
+
+async function reducirImagen(file: File): Promise<Blob> {
+  try {
+    const bmp = await createImageBitmap(file);
+    const escala = Math.min(1, LADO_MAX_PX / Math.max(bmp.width, bmp.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bmp.width * escala);
+    canvas.height = Math.round(bmp.height * escala);
+    canvas.getContext("2d")?.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close();
+    const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, "image/jpeg", 0.85));
+    return blob ?? file;
+  } catch {
+    // Formato que el navegador no sabe decodificar (p. ej. HEIC): se sube tal cual.
+    return file;
+  }
+}
+
 // ─── Stepper ─────────────────────────────────────────────────────────────────
 
 const STEPS = [
@@ -355,15 +380,12 @@ function CameraStep({
     }
   }
 
-  function handleGallery(e: ChangeEvent<HTMLInputElement>) {
+  async function handleGallery(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const preview = reader.result as string;
-      onCapture(file, preview);
-    };
-    reader.readAsDataURL(file);
+    const blob = await reducirImagen(file);
+    // shortcut: la URL no se revoca; son pocas fotos y viven lo que la pantalla.
+    onCapture(blob, URL.createObjectURL(blob));
   }
 
   function toggleFlash() {
@@ -715,9 +737,9 @@ function VehiculoTrigger({
           </p>
           {esSustitucion && <SustitucionBadge />}
         </div>
-        {vehiculo.nombre && (
+        {vehiculo.descripcion && (
           <p className="truncate text-xs text-muted-foreground">
-            {vehiculo.nombre}
+            {vehiculo.descripcion}
           </p>
         )}
       </div>
@@ -772,9 +794,9 @@ function VehiculoItem({
           </p>
           {esSustitucion && <SustitucionBadge />}
         </div>
-        {vehiculo.nombre && (
+        {vehiculo.descripcion && (
           <p className="truncate text-xs text-muted-foreground">
-            {vehiculo.nombre}
+            {vehiculo.descripcion}
           </p>
         )}
       </div>
@@ -931,7 +953,7 @@ function AssignmentStep({
         tipoRecurso: "VEHICULO",
         vehiculoId: recurso.id,
         centroCosteId: assignState.centroCosteId,
-        fechaInicio: new Date().toISOString().slice(0, 19),
+        fechaInicio: fechaHoraLocal(),
       }),
     onSuccess: async (_data, recurso) => {
       await Promise.all([
@@ -970,7 +992,7 @@ function AssignmentStep({
           tipoRecurso: "VEHICULO",
           vehiculoId: nuevo.id,
           centroCosteId: assignState.centroCosteId,
-          fechaInicio: new Date().toISOString().slice(0, 19),
+          fechaInicio: fechaHoraLocal(),
         });
       }
       return nuevo;
@@ -1050,11 +1072,7 @@ function AssignmentStep({
     if (itemsDisponibles.length === 0) return;
     const lastVehiculo = getLastUsed(vehiculoKey(assignState.categoria), itemsDisponibles);
     if (lastVehiculo && assignState.vehiculoId === null) {
-      setAssignState((s) => ({
-        ...s,
-        vehiculoId: lastVehiculo.id,
-        centroCosteId: lastVehiculo.centroCosteId ?? s.centroCosteId,
-      }));
+      setAssignState((s) => ({ ...s, vehiculoId: lastVehiculo.id }));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [itemsDisponibles, assignState.categoria]);
@@ -1161,11 +1179,7 @@ function AssignmentStep({
               setNuevoVehiculoFormOpen(true);
               return;
             }
-            setAssignState((s) => ({
-              ...s,
-              vehiculoId: v.id,
-              centroCosteId: v.centroCosteId ?? s.centroCosteId,
-            }));
+            setAssignState((s) => ({ ...s, vehiculoId: v.id }));
           }}
           items={
             assignState.categoria === "VEHICULO"
@@ -1173,7 +1187,7 @@ function AssignmentStep({
                   ...itemsDisponibles,
                   {
                     id: SUSTITUCION_SENTINEL_ID,
-                    nombre: "Vehículo de sustitución",
+                    descripcion: "Vehículo de sustitución",
                     categoria: assignState.categoria,
                   },
                 ]
@@ -1181,7 +1195,7 @@ function AssignmentStep({
                   ...itemsDisponibles,
                   {
                     id: NUEVA_MAQUINARIA_SENTINEL_ID,
-                    nombre: "+ Añadir maquinaria nueva",
+                    descripcion: "+ Añadir maquinaria nueva",
                     categoria: assignState.categoria,
                   },
                 ]
@@ -1202,7 +1216,7 @@ function AssignmentStep({
               ? "vehiculo sustitucion sustituto"
               : v.id === NUEVA_MAQUINARIA_SENTINEL_ID
                 ? "maquinaria nueva subcontratada añadir"
-                : [v.matricula, v.codigoObra, v.nombre].filter(Boolean).join(" ")
+                : [v.matricula, v.codigoObra, v.descripcion].filter(Boolean).join(" ")
           }
           recentItems={recentVehiculos}
           recentLabel="Últimos usados"
@@ -1505,6 +1519,7 @@ function LineaOcrCard({
 
       <OcrField
         label="Fecha y hora"
+        required
         value={linea.fechaHora}
         onChange={(v) => onChange("fechaHora", v)}
         type="datetime-local"
@@ -1570,10 +1585,19 @@ function LineaOcrCard({
 
 // ─── Step 5 — OCR + Edit (2-in-1), multi-foto / multi-línea ──────────────────
 
-type OcrSubState = "loading" | "ready" | "error";
+const ENVIO_TICKET_KEY = ["ticket-ocr-validado"];
 
+// Lo que ha leído la IA y lo que ha corregido el operario vive en la página,
+// no en este paso: al volver a «Asignación» y continuar no se pierde nada ni
+// se repite la llamada a la IA.
 function OcrAndEditStep({
   images,
+  lineas: lineasOcr,
+  setLineas,
+  tipoGasto,
+  setTipoGasto,
+  ocrError,
+  onRetryOcr,
   assignState,
   tarjeta,
   onBack,
@@ -1581,46 +1605,25 @@ function OcrAndEditStep({
   onSaveRecents,
 }: {
   images: CapturedImage[];
+  lineas: EditableLinea[] | null;
+  setLineas: React.Dispatch<React.SetStateAction<EditableLinea[] | null>>;
+  tipoGasto: TipoGasto;
+  setTipoGasto: (t: TipoGasto) => void;
+  ocrError: boolean;
+  onRetryOcr: () => void;
   assignState: AssignState;
   tarjeta: Tarjeta;
   onBack: () => void;
-  onSuccess: (result: OcrResponse, lineas: EditableLinea[]) => void;
+  onSuccess: (result: OcrResponse) => void;
   onSaveRecents: () => void;
 }) {
-  const [subState, setSubState] = useState<OcrSubState>("loading");
-  const [lineas, setLineas] = useState<EditableLinea[]>([]);
+  const lineas = lineasOcr ?? [];
+  const subState = lineasOcr ? "ready" : ocrError ? "error" : "loading";
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [tipoGasto, setTipoGasto] = useState<TipoGasto>("COMBUSTIBLE");
-
-  // OCR preview mutation — fires on mount (FLEET-01: ya no envia PIN)
-  const ocrPreviewMutation = useMutation<OcrPreviewResponse, Error, void>({
-    mutationFn: async () => {
-      const formData = new FormData();
-      images.forEach((img) =>
-        formData.append("imagenes", img.blob, "ticket.jpg"),
-      );
-      return apiClient.upload<OcrPreviewResponse>(
-        `/tickets/ocr-preview?tarjetaId=${assignState.tarjetaId}`,
-        formData,
-      );
-    },
-    onSuccess: (data) => {
-      const nuevasLineas = (data.lineas ?? []).map(lineaToEditable);
-      setLineas(nuevasLineas.length > 0 ? nuevasLineas : [emptyLinea()]);
-      setSubState("ready");
-    },
-    onError: (err) => {
-      toast.error(
-        err instanceof ApiError
-          ? err.message
-          : "Error al procesar el ticket. Inténtalo de nuevo.",
-      );
-      setSubState("error");
-    },
-  });
 
   // Submit mutation
   const submitMutation = useMutation<OcrResponse, Error, void>({
+    mutationKey: ENVIO_TICKET_KEY,
     mutationFn: async () => {
       const formData = new FormData();
       images.forEach((img) =>
@@ -1647,7 +1650,10 @@ function OcrAndEditStep({
         })),
       };
       if (assignState.centroCosteId) params.centroCosteId = assignState.centroCosteId;
-      if (assignState.kilometros) params.kilometros = Number(assignState.kilometros);
+      // El campo solo se oculta en Industrial: lo tecleado antes de cambiar de tipo sigue en el estado.
+      if (assignState.categoria === "VEHICULO" && assignState.kilometros) {
+        params.kilometros = Number(assignState.kilometros);
+      }
 
       const paramsBlob = new Blob([JSON.stringify(params)], {
         type: "application/json",
@@ -1660,7 +1666,7 @@ function OcrAndEditStep({
         navigator.vibrate(50);
       }
       onSaveRecents();
-      onSuccess(data, lineas);
+      onSuccess(data);
     },
     onError: (err) => {
       if (typeof navigator !== "undefined" && navigator.vibrate) {
@@ -1674,22 +1680,21 @@ function OcrAndEditStep({
     },
   });
 
-  // Fire OCR on mount
-  useEffect(() => {
-    ocrPreviewMutation.mutate();
-    // intentional single-fire — deps intentionally empty
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   function setLineaField(index: number, field: keyof EditableLinea, value: string) {
     setLineas((prev) =>
-      prev.map((l, i) => (i === index ? { ...l, [field]: value } : l)),
+      prev && prev.map((l, i) => (i === index ? { ...l, [field]: value } : l)),
     );
   }
 
+  // Sin fecha el backend pondría la hora del envío y el cotejo (±2 h) fallaría.
   const canSubmit =
     lineas.length > 0 &&
-    lineas.every((l) => l.estacion.trim() !== "" && l.importeTotal.trim() !== "");
+    lineas.every(
+      (l) =>
+        l.estacion.trim() !== "" &&
+        l.importeTotal.trim() !== "" &&
+        l.fechaHora.trim() !== "",
+    );
 
   // Aviso (no automatico, el operario sigue eligiendo) cuando el texto que la
   // IA detecto no encaja con el tipo de gasto seleccionado — p.ej. estacion
@@ -1741,10 +1746,7 @@ function OcrAndEditStep({
           No se pudo extraer información del ticket. Inténtalo de nuevo.
         </p>
         <button
-          onClick={() => {
-            setSubState("loading");
-            ocrPreviewMutation.mutate();
-          }}
+          onClick={onRetryOcr}
           className="flex h-12 items-center justify-center gap-2 rounded-xl bg-primary px-6 text-sm font-bold text-primary-foreground shadow-md shadow-primary/30 transition-all hover:bg-primary/90"
         >
           Reintentar
@@ -2002,7 +2004,9 @@ export default function EscanearPage() {
   const [step, setStep] = useState<Step>("camera");
   const [images, setImages] = useState<CapturedImage[]>([]);
   const [ocrResult, setOcrResult] = useState<OcrResponse | null>(null);
-  const [finalLineas, setFinalLineas] = useState<EditableLinea[]>([]);
+  // null = falta leer las fotos con la IA (se vacía al cambiar las fotos).
+  const [lineas, setLineas] = useState<EditableLinea[] | null>(null);
+  const [tipoGasto, setTipoGasto] = useState<TipoGasto>("COMBUSTIBLE");
 
   const [assignState, setAssignState] = useState<AssignState>({
     categoria: "VEHICULO",
@@ -2022,34 +2026,113 @@ export default function EscanearPage() {
   const selectedTarjeta =
     tarjetas.find((t) => t.id === assignState.tarjetaId) ?? null;
 
+  // OCR preview (FLEET-01: ya no envía PIN). El tarjetaId solo sirve para
+  // validar la asignación: cambiar de tarjeta no obliga a releer las fotos.
+  const ocrPreview = useMutation<
+    OcrPreviewResponse,
+    Error,
+    { images: CapturedImage[]; tarjetaId: number }
+  >({
+    mutationFn: ({ images, tarjetaId }) => {
+      const formData = new FormData();
+      images.forEach((img) =>
+        formData.append("imagenes", img.blob, "ticket.jpg"),
+      );
+      return apiClient.upload<OcrPreviewResponse>(
+        `/tickets/ocr-preview?tarjetaId=${tarjetaId}`,
+        formData,
+      );
+    },
+    onSuccess: (data) => {
+      const nuevasLineas = (data.lineas ?? []).map(lineaToEditable);
+      setLineas(nuevasLineas.length > 0 ? nuevasLineas : [emptyLinea()]);
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiError
+          ? err.message
+          : "Error al procesar el ticket. Inténtalo de nuevo.",
+      );
+    },
+  });
+
+  function leerFotos() {
+    if (assignState.tarjetaId !== null) {
+      ocrPreview.mutate({ images, tarjetaId: assignState.tarjetaId });
+    }
+  }
+
+  const enviando = useIsMutating({ mutationKey: ENVIO_TICKET_KEY }) > 0;
+
   // ── Handlers ──────────────────────────────────────────────────────────────
 
   function handleCapture(blob: Blob, previewUrl: string) {
     setImages((prev) => [...prev, { blob, preview: previewUrl }]);
+    setLineas(null);
     setStep("image-preview");
   }
 
   function handleRemoveImage(index: number) {
     setImages((prev) => prev.filter((_, i) => i !== index));
+    setLineas(null);
   }
 
-  function handleBack() {
+  // Retrocede un paso dentro de la página; false = hay que salir de /escanear.
+  function retroceder(): boolean {
     switch (step) {
       case "camera":
-        router.back();
-        break;
+        if (images.length === 0) return false;
+        setStep("image-preview");
+        return true;
       case "image-preview":
-        setStep("camera");
-        break;
+        return (
+          images.length > 0 &&
+          !window.confirm("Si sales ahora se perderán las fotos de este ticket. ¿Quieres salir?")
+        );
       case "assignment":
         setStep("image-preview");
-        break;
+        return true;
       case "ocr-edit":
-        setStep("assignment");
-        break;
+        // Mientras la IA lee el ticket o se envía, atrás no hace nada.
+        if (!ocrPreview.isPending && !enviando) setStep("assignment");
+        return true;
       default:
-        break;
+        return false;
     }
+  }
+
+  // El gesto de atrás de Android no pasa por el botón: dispara popstate y Next
+  // saldría de /escanear perdiendo las fotos. En cuanto hay fotos se añade una
+  // entrada ficticia al historial; al consumirla se retrocede un paso y se
+  // vuelve a añadir, o se sale si el paso lo pide.
+  const entradaFicticiaRef = useRef(false);
+
+  useEffect(() => {
+    if (images.length === 0 || entradaFicticiaRef.current) return;
+    window.history.pushState(null, "");
+    entradaFicticiaRef.current = true;
+  }, [images.length]);
+
+  const alPulsarAtras = useEffectEvent(() => {
+    if (!entradaFicticiaRef.current) return;
+    entradaFicticiaRef.current = false;
+    if (retroceder()) {
+      window.history.pushState(null, "");
+      entradaFicticiaRef.current = true;
+    } else {
+      window.history.back();
+    }
+  });
+
+  useEffect(() => {
+    const onPopState = () => alPulsarAtras();
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  function handleBack() {
+    if (entradaFicticiaRef.current) window.history.back();
+    else if (!retroceder()) router.back();
   }
 
   function handleSaveRecents() {
@@ -2063,7 +2146,9 @@ export default function EscanearPage() {
 
   function handleScanAnother() {
     setOcrResult(null);
-    setFinalLineas([]);
+    setLineas(null);
+    setTipoGasto("COMBUSTIBLE");
+    ocrPreview.reset();
     setImages([]);
     setAssignState({
       categoria: "VEHICULO",
@@ -2089,8 +2174,9 @@ export default function EscanearPage() {
           <SuccessView
             result={ocrResult}
             tarjeta={selectedTarjeta}
-            lineas={finalLineas}
-            onHome={() => router.push("/")}
+            lineas={lineas ?? []}
+            // replace: la entrada ficticia del historial no debe quedar detrás de Inicio.
+            onHome={() => router.replace("/")}
             onScanAnother={handleScanAnother}
           />
         </div>
@@ -2133,19 +2219,27 @@ export default function EscanearPage() {
             assignState={assignState}
             setAssignState={setAssignState}
             onBack={() => setStep("image-preview")}
-            onContinue={() => setStep("ocr-edit")}
+            onContinue={() => {
+              setStep("ocr-edit");
+              if (lineas === null && !ocrPreview.isPending) leerFotos();
+            }}
           />
         )}
 
         {step === "ocr-edit" && images.length > 0 && selectedTarjeta && (
           <OcrAndEditStep
             images={images}
+            lineas={lineas}
+            setLineas={setLineas}
+            tipoGasto={tipoGasto}
+            setTipoGasto={setTipoGasto}
+            ocrError={ocrPreview.isError}
+            onRetryOcr={leerFotos}
             assignState={assignState}
             tarjeta={selectedTarjeta}
             onBack={() => setStep("assignment")}
-            onSuccess={(result, lineas) => {
+            onSuccess={(result) => {
               setOcrResult(result);
-              setFinalLineas(lineas);
               setStep("success");
             }}
             onSaveRecents={handleSaveRecents}

@@ -145,6 +145,9 @@ export default function PinPage() {
   // ── State ─────────────────────────────────────────────────────────────────
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [setPinValue, setSetPinValue] = useState("");
+  // Una errata al guardar deja un PIN que el operario no puede usar: se pide dos veces.
+  const [pinPrimero, setPinPrimero] = useState<string | null>(null);
+  const [cambiandoPin, setCambiandoPin] = useState(false);
   const [revealedPin, setRevealedPin] = useState<string | null>(null);
   const [revealMode, setRevealMode] = useState<RevealMode>("idle");
   const [passwordValue, setPasswordValue] = useState("");
@@ -288,26 +291,51 @@ export default function PinPage() {
         )}
       </div>
 
-      {/* ─── Modo SET: guardar PIN por primera vez ──────────────────────── */}
-      {!hasSavedPin && (
+      {/* ─── Modo SET: guardar PIN por primera vez o cambiarlo ──────────── */}
+      {(!hasSavedPin || cambiandoPin) && (
         <div className="space-y-3 rounded-xl border bg-card p-4">
           <h2 className="flex items-center gap-2 font-semibold">
-            <KeyRound className="size-5 text-primary" /> Guardar PIN de la tarjeta
+            <KeyRound className="size-5 text-primary" />{" "}
+            {hasSavedPin ? "Cambiar PIN de la tarjeta" : "Guardar PIN de la tarjeta"}
           </h2>
           <p className="text-sm text-muted-foreground">
-            Introduce el PIN de 4 dígitos de tu tarjeta. Solo lo verás luego con
-            verificación biométrica o tu contraseña — no queda guardado en el
-            navegador.
+            {pinPrimero === null
+              ? "Introduce el PIN de 4 dígitos de tu tarjeta. Solo lo verás luego con verificación biométrica o tu contraseña: no queda guardado en el navegador."
+              : "Vuelve a introducir el PIN para confirmarlo."}
           </p>
           <PinInput
+            key={pinPrimero === null ? "pin" : "confirmacion"}
             length={4}
             value={setPinValue}
+            disabled={saveMutation.isPending}
             onChange={(v) => {
               setSetPinValue(v);
-              if (v.length === 4 && /^\d{4}$/.test(v)) saveMutation.mutate(v);
+              if (!/^\d{4}$/.test(v)) return;
+              setSetPinValue("");
+              if (pinPrimero === null) {
+                setPinPrimero(v);
+              } else if (v === pinPrimero) {
+                saveMutation.mutate(v);
+              } else {
+                setPinPrimero(null);
+                toast.error("Los PIN no coinciden. Introdúcelo de nuevo.");
+              }
             }}
           />
           {saveMutation.isPending && <PinRevealPending label="Guardando PIN…" />}
+          {cambiandoPin && !saveMutation.isPending && (
+            <button
+              type="button"
+              onClick={() => {
+                setCambiandoPin(false);
+                setPinPrimero(null);
+                setSetPinValue("");
+              }}
+              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm hover:bg-accent"
+            >
+              Cancelar
+            </button>
+          )}
         </div>
       )}
 
@@ -320,7 +348,7 @@ export default function PinPage() {
         />
       )}
 
-      {hasSavedPin && !revealedPin && revealMode === "idle" && (
+      {hasSavedPin && !cambiandoPin && !revealedPin && revealMode === "idle" && (
         <div className="space-y-3 rounded-xl border bg-card p-4">
           <h2 className="flex items-center gap-2 font-semibold">
             <ShieldCheck className="size-5 text-primary" /> Ver PIN de la tarjeta
@@ -388,6 +416,14 @@ export default function PinPage() {
               Cambiar biometría a este dispositivo
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setCambiandoPin(true)}
+            className="w-full px-4 py-2 text-sm font-medium text-muted-foreground underline-offset-2 hover:text-primary hover:underline"
+          >
+            Cambiar PIN
+          </button>
         </div>
       )}
 

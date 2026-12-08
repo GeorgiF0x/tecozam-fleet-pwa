@@ -16,7 +16,7 @@ import { MobileShell } from "@/components/layout/mobile-shell";
 import { useAuth } from "@/providers/auth-provider";
 import { apiClient, ApiError } from "@/lib/api-client";
 import { Input } from "@/components/ui/input";
-import { cn } from "@/lib/utils";
+import { cn, estadoTicketClass as estadoClass, estadoTicketLabel as estadoLabel, formatRelativeDate } from "@/lib/utils";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -105,31 +105,6 @@ function formatCurrency(amount: number): string {
   }).format(amount);
 }
 
-function formatRelativeDate(dateStr: string): string {
-  const date = new Date(dateStr);
-  const diff = Date.now() - date.getTime();
-  const days = Math.floor(diff / 86_400_000);
-  if (days === 0) return "Hoy";
-  if (days === 1) return "Ayer";
-  if (days < 7) return `Hace ${days} días`;
-  if (days < 30) return `Hace ${Math.floor(days / 7)} semanas`;
-  return date.toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
-}
-
-function estadoLabel(estado: string): string {
-  return { pendiente: "Pendiente", cotejado: "Cotejado", incidencia: "Incidencia" }[estado] ?? estado;
-}
-
-function estadoClass(estado: string): string {
-  return (
-    {
-      pendiente: "bg-warning/15 text-warning border-warning/30",
-      cotejado: "bg-success/15 text-success border-success/30",
-      incidencia: "bg-destructive/15 text-destructive border-destructive/30",
-    }[estado] ?? "bg-muted text-muted-foreground border-border"
-  );
-}
-
 const FILTERS: { key: Filter; label: string }[] = [
   { key: "todos", label: "Todos" },
   { key: "pendiente", label: "Pendiente" },
@@ -140,7 +115,7 @@ const FILTERS: { key: Filter; label: string }[] = [
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function HistorialPage() {
-  const { user } = useAuth();
+  const { user, recargarPerfil } = useAuth();
   const [filter, setFilter] = useState<Filter>("todos");
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -158,6 +133,17 @@ export default function HistorialPage() {
     setEditForm(null);
   }
 
+  // Un 403 aquí es que el gestor ha retirado el permiso de edición: api-client
+  // ya lo ha avisado, así que solo se refresca el perfil para ocultar los botones.
+  function avisarError(err: Error, fallback: string) {
+    if (err instanceof ApiError && err.status === 403) {
+      cerrarEdicion();
+      recargarPerfil().catch(() => {});
+      return;
+    }
+    toast.error(err instanceof ApiError ? err.message : fallback);
+  }
+
   const eliminarMutation = useMutation({
     mutationFn: (id: number) => apiClient.delete<void>(`/tickets/mis-tickets/${id}`),
     onSuccess: () => {
@@ -166,9 +152,7 @@ export default function HistorialPage() {
       cerrarEdicion();
       queryClient.invalidateQueries({ queryKey: ["mis-tickets"] });
     },
-    onError: (err) => {
-      toast.error(err instanceof ApiError ? err.message : "No se pudo eliminar el ticket");
-    },
+    onError: (err) => avisarError(err, "No se pudo eliminar el ticket"),
   });
 
   const actualizarMutation = useMutation({
@@ -179,9 +163,7 @@ export default function HistorialPage() {
       cerrarEdicion();
       queryClient.invalidateQueries({ queryKey: ["mis-tickets"] });
     },
-    onError: (err) => {
-      toast.error(err instanceof ApiError ? err.message : "No se pudo actualizar el ticket");
-    },
+    onError: (err) => avisarError(err, "No se pudo actualizar el ticket"),
   });
 
   function eliminar(id: number) {
@@ -410,6 +392,15 @@ export default function HistorialPage() {
                     </label>
 
                     <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                      Fecha y hora
+                      <Input
+                        type="datetime-local"
+                        value={editForm.fechaHora}
+                        onChange={(e) => setEditForm((f) => (f ? { ...f, fechaHora: e.target.value } : f))}
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
                       Importe total
                       <Input
                         type="number"
@@ -450,7 +441,12 @@ export default function HistorialPage() {
                       <button
                         type="button"
                         onClick={() => guardarEdicion(t.id)}
-                        disabled={actualizarMutation.isPending}
+                        disabled={
+                          actualizarMutation.isPending ||
+                          !editForm.estacion.trim() ||
+                          !editForm.fechaHora ||
+                          !editForm.importeTotal
+                        }
                         className="flex h-9 flex-1 items-center justify-center rounded-lg bg-primary text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
                       >
                         Guardar
