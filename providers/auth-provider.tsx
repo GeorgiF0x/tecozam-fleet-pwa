@@ -230,7 +230,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         recargarPerfil,
       }}
     >
-      {children}
+      {/* Sin sesión no se monta una pantalla protegida (p. ej. Atrás tras cerrar sesión):
+          sus consultas saldrían sin token mientras el efecto de arriba redirige a /login */}
+      {!isLoading && !user && !PUBLIC_PATHS.some((p) => pathname.startsWith(p)) ? null : children}
     </AuthContext.Provider>
   );
 }
