@@ -50,6 +50,8 @@ interface MeResponse {
   id: number;
   username: string;
   webauthnEnabled: boolean;
+  // Huella activada en el servidor; si no, solo se ofrece la contraseña
+  biometriaDisponible?: boolean;
 }
 
 type RevealMode = "idle" | "biometria-loading" | "password-prompt" | "password-loading";
@@ -357,7 +359,7 @@ export default function PinPage() {
             El PIN se mostrará durante 30 segundos. Elige cómo verificar:
           </p>
 
-          {me?.webauthnEnabled && biometricAvailable && (
+          {me?.biometriaDisponible && me.webauthnEnabled && biometricAvailable && (
             <button
               type="button"
               onClick={revealWithBiometric}
@@ -369,7 +371,7 @@ export default function PinPage() {
           )}
 
           {/* Caso 1: el dispositivo no tiene biometria fisica. Solo password. */}
-          {!biometricAvailable && (
+          {me?.biometriaDisponible && !biometricAvailable && (
             <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-300">
               <AlertCircle className="size-4 shrink-0" />
               Tu dispositivo no soporta biometría. Usa tu contraseña.
@@ -380,7 +382,7 @@ export default function PinPage() {
               ha activado en este movil. Mostramos un boton PRINCIPAL para
               activarla — antes solo aparecia como link minusculo y solo cuando
               ya estaba activada, por lo que un usuario nuevo nunca lo veia. */}
-          {biometricAvailable && !me?.webauthnEnabled && (
+          {me?.biometriaDisponible && biometricAvailable && !me.webauthnEnabled && (
             <button
               type="button"
               onClick={enrolBiometric}
@@ -406,7 +408,7 @@ export default function PinPage() {
               esta. UX: verbo "Cambiar" para distinguir del primer enrolamiento
               ("Activar"), porque sustituyes una cosa por otra en lugar de
               encender algo desde cero. */}
-          {me?.webauthnEnabled && biometricAvailable && (
+          {me?.biometriaDisponible && me.webauthnEnabled && biometricAvailable && (
             <button
               type="button"
               onClick={enrolBiometric}
