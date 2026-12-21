@@ -1703,15 +1703,20 @@ function OcrAndEditStep({
     .map((l) => `${l.estacion} ${l.producto}`)
     .join(" ")
     .toLowerCase();
-  const pareceSerPeaje = /peaje|autopista|autov[ií]a|telepeaje|\bap-\d/.test(
+  // Los de Bizkaia no dicen «peaje»: «63-Usaldebiet», «IBILBIDEA/RECORRIDO» (producción, 21/12)
+  const pareceSerPeaje =
+    /peaje|autopista|autov[ií]a|telepeaje|\bap-\d|ibilbide|recorrido|t[uú]nel|interbiak|bidegi|avasa|audasa|aucat|aulesa|aucalsa|audenasa|autema/.test(
+      textoDetectado,
+    );
+  const pareceCombustible = /di[eé]sel|gasol|gas[oó]leo|combustible|blue/.test(
     textoDetectado,
   );
-  const pareceCombustible = /di[eé]sel|gasol|gas[oó]leo|combustible/.test(
-    textoDetectado,
-  );
+  // Un repostaje siempre trae litros: sin ellos, lo normal es que sea un peaje
+  const sinLitros = lineas.length > 0 && lineas.every((l) => !(Number(l.litros) > 0));
   const tipoNoCoincide =
-    (tipoGasto === "COMBUSTIBLE" && pareceSerPeaje && !pareceCombustible) ||
+    (tipoGasto === "COMBUSTIBLE" && !pareceCombustible && (pareceSerPeaje || sinLitros)) ||
     (tipoGasto === "PEAJE" && pareceCombustible && !pareceSerPeaje);
+  const otroTipo: TipoGasto = tipoGasto === "PEAJE" ? "COMBUSTIBLE" : "PEAJE";
 
   // ── Loading sub-state ──────────────────────────────────────────────────────
   if (subState === "loading") {
@@ -1794,12 +1799,23 @@ function OcrAndEditStep({
           {tipoNoCoincide && (
             <div className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2.5">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
-              <p className="text-sm text-warning">
-                Los datos detectados parecen de{" "}
-                {pareceSerPeaje ? "un peaje" : "combustible"}, pero tienes
-                seleccionado "{tipoGasto === "PEAJE" ? "Peaje" : "Combustible"}
-                ". Revisa el tipo de gasto antes de enviar.
-              </p>
+              <div className="flex flex-1 flex-col items-start gap-2">
+                <p className="text-sm text-warning">
+                  {tipoGasto === "COMBUSTIBLE" && !pareceSerPeaje
+                    ? "No tiene litros, así que parece un peaje"
+                    : `Los datos detectados parecen de ${pareceSerPeaje ? "un peaje" : "combustible"}`}
+                  , pero tienes seleccionado "
+                  {tipoGasto === "PEAJE" ? "Peaje" : "Combustible"}
+                  ". Revisa el tipo de gasto antes de enviar.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setTipoGasto(otroTipo)}
+                  className="rounded-lg border border-warning/50 px-3 py-1.5 text-sm font-semibold text-warning hover:bg-warning/10"
+                >
+                  Cambiar a {otroTipo === "PEAJE" ? "Peaje" : "Combustible"}
+                </button>
+              </div>
             </div>
           )}
         </div>
